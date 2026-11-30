@@ -172,7 +172,7 @@ class Runtime(target_adapter.TargetRuntime):
             self._masked_raw_cache[identity] = report
         return self._masked_raw_cache[identity]
 
-    def admit_masked(self, raw, entry):
+    def admit_masked(self, raw, entry, spectral_review=None):
         """Authenticate this prospective report before the normal decoder may run."""
         from modules import DataCurator
         from modules.DecodeCommon.private_clinical_config import config_digest
@@ -216,13 +216,22 @@ class Runtime(target_adapter.TargetRuntime):
         reference = self._masked_reference(item['source_uid'], item['raw_sha256'])
         seed = self._masked_reference(scope['seed_source_uid'], scope['seed_raw_sha256'])
         masked_identity.admission_session(report, reference, seed)
-        proof = native_continuity.prove_continuity(report, reference)
+        if spectral_review is None:
+            proof = native_continuity.prove_continuity(report, reference)
+        else:
+            if state.sha(raw) != entry['sha256'] or item['raw_sha256'] != spectral_review['reference_sha256']:
+                raise ValueError('spectral review source or reference differs')
+            proof = native_continuity.reviewed_spectral_evidence(report, reference)
+            if masked_identity.digest(proof) != spectral_review['spectra_sha256']:
+                raise ValueError('spectral review measurements differ')
         prior = deepcopy(reference)
         prior_counts = TabletClock.convert_export(prior, table)
         if prior_counts['left_out'] or prior_counts['left_unconverted']:
             raise ValueError('masked reference has unresolved native clocks')
         clock = {'agreement': native_continuity.verify_clock_agreement(converted, prior),
                  'table_digest': table.digest(), 'configuration_digest': config_digest()}
+        if spectral_review is not None and clock['agreement']['proof_sha256'] != spectral_review['clock_sha256']:
+            raise ValueError('spectral review canonical clocks differ')
         if clock['configuration_digest'] != self._masked_configuration_digest:
             raise ValueError('masked implant configuration changed during verification')
         self._masked_admissions[entry['sha256']] = (item, proof, clock)
@@ -410,6 +419,7 @@ def apply(roots, config, runtime, key, revision, *, verified_reports=None):
     upstream = config['upstream']
     index = runtime.source_index()
     masked_scope = masked_identity.binding(config)
+    spectral_reviews = masked_identity.spectral_reviews(config)
     if masked_scope is not None:
         runtime.prepare_masked(masked_scope, index, key, approved)
     approvals = restoration_approvals(upstream)
@@ -446,7 +456,7 @@ def apply(roots, config, runtime, key, revision, *, verified_reports=None):
             # assignment. Unknown NEW bytes still require explicit device approval.
             if (not isinstance(serial, str) or serial not in approved) and by_sha is None:
                 try:
-                    admitted = masked_scope is not None and runtime.admit_masked(raw, entry)
+                    admitted = masked_scope is not None and runtime.admit_masked(raw, entry, spectral_reviews.get(digest))
                 except (ValueError, KeyError, TypeError, IndexError):
                     admitted = False
                 if not admitted:

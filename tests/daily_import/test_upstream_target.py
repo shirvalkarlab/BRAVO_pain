@@ -532,3 +532,24 @@ def test_repeated_exports_hash_every_copy_and_parse_identical_reports_once(tmp_p
     with pytest.raises(ValueError, match='not a Percept report'):
         state.verified_raw(b'{}', verified_reports=verified)
     assert verified == {state.sha(RAW)}
+
+
+def test_review_pins_are_passed_only_for_the_exact_raw_digest(tmp_path):
+    cfg = config(tmp_path)
+    cfg['target_institute_uid'] = I
+    cfg['upstream']['masked_device_binding'] = dict(policy=u.masked_identity.POLICY_VERSION,
+        scope=SCOPE, participant_uid=P, institute_uid=I, device_uid='d'*32,
+        seed_source_uid='e'*32, seed_raw_sha256='f'*64)
+    masked = RAW.replace(SERIAL.encode(), '███'.encode())
+    different = masked.replace(b'01T00', b'02T00')
+    review = dict(reference_sha256='1'*64, spectra_sha256='2'*64, clock_sha256='3'*64)
+    cfg['upstream']['reviewed_spectral_reports'] = {state.sha(masked): review}
+    batch, _ = publish(Path(cfg['upstream']['batches']), [('id:reviewed', masked), ('id:other', different)])
+    runtime = Runtime()
+    runtime.prepare_masked = Mock()
+    runtime.verify_masked_admission = Mock()
+    runtime.admit_masked = Mock(side_effect=lambda raw, entry, pins: pins == review)
+    receipts, imported, _ = u.apply([batch], cfg, runtime, KEY, REV)
+    assert imported == 1
+    assert [e['sha256'] for e in receipts[0][1]['withheld']] == [state.sha(different)]
+    assert [call.args[2] for call in runtime.admit_masked.call_args_list] == [review, None]

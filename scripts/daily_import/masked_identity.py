@@ -47,6 +47,20 @@ def binding(config):
     return dict(value)
 
 
+def spectral_reviews(config):
+    """Private approvals bind exact report, reference, measurements and converted clocks."""
+    reviews = config['upstream'].get('reviewed_spectral_reports', {})
+    if not isinstance(reviews, dict):
+        raise ValueError('invalid spectral review inventory')
+    for raw_sha, review in reviews.items():
+        state.digest(raw_sha)
+        if not isinstance(review, dict) or set(review) != {'reference_sha256', 'spectra_sha256', 'clock_sha256'}:
+            raise ValueError('invalid spectral review fields')
+        for value in review.values():
+            state.digest(value)
+    return reviews
+
+
 def masked_serial(report):
     """Only matching wholly block-masked Initial/Final serials are supported."""
     try:
@@ -120,7 +134,10 @@ def _signature(value, key):
 
 def record(scope, source_uid, raw_sha, reference_uid, reference_sha, continuity, clock, key):
     """Persist only compact evidence, bound to the exact source and private opt-in."""
-    value = {'policy': POLICY_VERSION, 'binding_sha256': digest(scope),
+    # Individually reviewed spectra-only files are leaves, never rolling reference seeds.
+    policy = (native_continuity.REVIEWED_SPECTRA_POLICY
+              if continuity.get('policy_version') == native_continuity.REVIEWED_SPECTRA_POLICY else POLICY_VERSION)
+    value = {'policy': policy, 'binding_sha256': digest(scope),
             'source_uid': state.uid(source_uid), 'raw_sha256': state.digest(raw_sha),
             'reference_source_uid': state.uid(reference_uid),
             'reference_raw_sha256': state.digest(reference_sha),
