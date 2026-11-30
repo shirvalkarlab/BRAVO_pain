@@ -133,15 +133,20 @@ def manifest_files(manifest, participant):
     return entries
 
 
-def verified_raw(raw, expected=None):
+def verified_raw(raw, expected=None, *, verified_reports=None):
+    """Hash every payload. Identical bytes need one Percept schema check per run."""
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_FILE:
         raise ValueError('invalid raw payload')
-    parsed = json.loads(raw)
-    if not isinstance(parsed, dict) or not all(k in parsed for k in ('SessionDate', 'DeviceInformation')):
-        raise ValueError('not a Percept report')
-    if expected is not None and (len(raw), sha(raw)) != (expected['bytes'], expected['sha256']):
+    digest = sha(raw)
+    if expected is not None and (len(raw), digest) != (expected['bytes'], expected['sha256']):
         raise ValueError('raw baseline changed')
-    return sha(raw)
+    if verified_reports is None or digest not in verified_reports:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict) or not all(k in parsed for k in ('SessionDate', 'DeviceInformation')):
+            raise ValueError('not a Percept report')
+        if verified_reports is not None:
+            verified_reports.add(digest)
+    return digest
 
 
 def baseline(manifest, participant, before, after, load, reobserve):

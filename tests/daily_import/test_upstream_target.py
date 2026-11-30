@@ -507,3 +507,28 @@ def test_restoration_receipt_cannot_omit_current_required_relationship(tmp_path)
     result = u.run(cfg, runtime, KEY, REV)
     assert result['accepted_revision_files'] == 1 and runtime.verify.call_count > count
     assert len(json.loads(path.read_text())['serial_restorations']) == 1
+
+
+def test_repeated_exports_hash_every_copy_and_parse_identical_reports_once(tmp_path, monkeypatch):
+    first, _ = publish(tmp_path)
+    second, _ = publish(tmp_path, [('id:later', RAW)])
+    verified = set()
+    original = json.loads
+    reads = []
+
+    def loads(raw, *args, **kwargs):
+        if raw == RAW:
+            reads.append(raw)
+        return original(raw, *args, **kwargs)
+
+    monkeypatch.setattr(json, 'loads', loads)
+    for directory in (first, second):
+        u.validate_batch(directory, SCOPE, verified_reports=verified)
+    assert len(reads) == 1
+    copied = next((second / 'sources').iterdir())
+    copied.write_bytes(RAW.replace(b'SYNTHETIC', b'DIFFERENT'))
+    with pytest.raises(ValueError, match='raw baseline changed'):
+        u.validate_batch(second, SCOPE, verified_reports=verified)
+    with pytest.raises(ValueError, match='not a Percept report'):
+        state.verified_raw(b'{}', verified_reports=verified)
+    assert verified == {state.sha(RAW)}
