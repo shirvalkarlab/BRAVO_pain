@@ -68,15 +68,35 @@ export function summaryEvents(transitions, range) {
   return filterPoints(transitions, range.start, range.end).map((event, index) => ({...event, number: index + 1}));
 }
 
-export function summaryLayout({range, xRange, width, left, right, limits, events, neuralPeriod}) {
+export function painReferences(baseline, metrics) {
+  if (!baseline) return [];
+  return SUMMARY_METRICS.flatMap((key, axis) => {
+    if (metrics[axis]?.key !== key) return [];
+    const name = axis === 0 ? 'VAS' : 'MPQ';
+    return baseline.thresholds[name.toLowerCase()].map((score, index) => ({
+      name, axis, score, reduction: [30, 50][index],
+    }));
+  });
+}
+
+export function summaryLayout({range, xRange, width, left, right, limits, events, neuralPeriod, references = []}) {
   const compact = width > 0 && width < 600;
   const context = transitionLayout(events);
   // Number-only anchors stay readable on narrow screens. Full existing concise
   // setting/timing context remains on hover and in the shared selector.
   context.annotations = context.annotations.map(annotation => ({...annotation,
     text: String(events.find(event => event.id === annotation.name).number), y: 1.03, yanchor: 'bottom', xanchor: 'center'}));
-  return {autosize: true, height: compact ? 370 : 410,
-    margin: {l: compact ? 56 : 80, r: compact ? 58 : 80, t: 35, b: 65},
+  for (const {name, axis, score, reduction} of references) {
+    const top = reduction === 30;
+    context.shapes.push({type:'line', xref:'paper', x0:0, x1:1, yref:axis === 0 ? 'y' : 'y2',
+      y0:score, y1:score, layer:'below', line:{color:SUMMARY_COLORS[axis], width:1.5, dash:top ? 'dash' : 'dot'}});
+    context.annotations.push({text:`${name} −${reduction}% · ${score.toFixed(1)}`, showarrow:false, captureevents:false,
+      xref:'paper', x:axis, xanchor:axis === 0 ? 'left' : 'right', yref:'paper', y:top ? 1 : 0,
+      yanchor:top ? 'bottom' : 'top', yshift:top ? 35 : -62, font:{color:SUMMARY_COLORS[axis],size:compact ? 11 : 14}});
+  }
+  const extra = references.length > 0;
+  return {autosize: true, height: (compact ? 370 : 410) + (extra ? 70 : 0),
+    margin: {l: compact ? 56 : 80, r: compact ? 58 : 80, t: extra ? 73 : 35, b: extra ? 97 : 65},
     paper_bgcolor: 'transparent', plot_bgcolor: 'transparent', font: {family: 'Roboto, sans-serif', color: '#344767', size: compact ? 12 : 14},
     xaxis: {type: 'date', range: xRange || [`${range.start} 00:00:00`, `${range.end} 23:59:59`],
       title: {text: 'Date · Pacific time', standoff: 12}, nticks: compact ? 3 : 7, automargin: true, showgrid: false},

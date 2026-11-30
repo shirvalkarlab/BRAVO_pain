@@ -62,6 +62,10 @@ def test_malformed_and_scientific_override_rejected(api,data):
     assert call(api.QueryRedcapTimeline,data).status_code == 400
 
 
+def test_reject_client_historical_pain_context(api):
+    assert call(api.QueryRedcapTimeline, {"ParticipantId": "p", "historical_pain_baseline": {}}).status_code == 400
+
+
 @pytest.mark.parametrize("data",[{"ParticipantId":"p","window":"bad"},{"ParticipantId":"p","window":"custom"},{"ParticipantId":"p","window":"custom","start_date":"bad","end_date":"bad"}])
 def test_bad_window(api,data):
     assert call(api.QueryHomeNeuralTimeline,data).status_code == 400
@@ -468,6 +472,14 @@ def test_stored_revision_covers_exact_corrections_binding_clinic_therapy_and_our
     form.record[0]['questions'][0]['text']='NRS (0-10)';assert get()==original
     start[0]=200.;assert get()!=original;start[0]=100.
     assert get(context={'revision':'new'})!=original and get(uid='other')!=original
+    historical = {"series": {key: [["2099-01-01T00:00:00", 1]] for key in
+                             ("pfs_vas", "pfs_mpq", "stage1_vas", "stage1_mpq")},
+                  "thresholds": {"vas": [0.7, 0.5], "mpq": [0.7, 0.5]}, "excluded_stage1": 0}
+    context = {"revision": "same", "historical_pain_baseline": historical}
+    with_historical = get(context=context)
+    assert with_historical != get(context={"revision": "same"})
+    historical["series"]["stage1_vas"][0][1] = 2
+    assert with_historical != get(context=context)
     original_oura=get('oura')
     adapter_version = api.presentation.VERSION
     monkeypatch.setattr(api.presentation, 'VERSION', adapter_version + '-new-scoring')

@@ -10,8 +10,9 @@ import {NeuralLegend, NeuralSensingIntervals} from './HomeNeuralChart';
 import {NeuralSettingsSelector, NeuralAnalysisPolicy, ObservationProvenance} from './HomeNeuralData';
 import StimulationContext from './StimulationContext';
 import MultimodalChart from './MultimodalChart';
+import BaselinePainFigures from './BaselinePainFigures';
 import StandardMPQNotice from './StandardMPQNotice';
-import {SUMMARY_COLORS, summaryEvents, summaryOuraTraces, summarySurveyTraces, summarySurveyMetrics} from './multimodalData';
+import {SUMMARY_COLORS, summaryEvents, summaryOuraTraces, summarySurveyTraces, summarySurveyMetrics, painReferences} from './multimodalData';
 
 const EMPTY = [], EMPTY_OBJECT = {};
 function Legend({left,right}) {
@@ -65,6 +66,8 @@ export default function MultimodalSummary({participant,redcap,revision}) {
   const choose = useCallback(id => {setSelection(id);setDetails(true);}, []);
   const zoom = useCallback(next => setXRange(prior => JSON.stringify(prior) === JSON.stringify(next) ? prior : next), []);
   const surveyMetrics = useMemo(() => summarySurveyMetrics(metrics), [metrics]);
+  const baseline = redcap.historical_pain_baseline;
+  const references = useMemo(() => painReferences(baseline, surveyMetrics), [baseline, surveyMetrics]);
   const surveyLimits = useMemo(() => surveyMetrics.map(metric => metric?.range), [surveyMetrics]);
   const surveyLabel = index => surveyMetrics[index]?.label || (index ? "Standard MPQ (0–45) unavailable" : "Pain score unavailable");
   const surveyLegend = index => `${surveyLabel(index)}${surveyLimits[index] ? ` (${surveyLimits[index].join("–")})` : ""}`;
@@ -73,8 +76,9 @@ export default function MultimodalSummary({participant,redcap,revision}) {
   const chartProps = {range,xRange,onRange:zoom,events:chartEvents,onTransition:choose,cursor,onCursor:setCursor};
   const dates = (key,value) => {setRecent(false);setCustom({...range,[key]:value});setXRange(null);};
   return <Stack spacing={3} component="section" aria-label="Multimodal Summary">
+    <MDTypography variant="h4">Multimodal Summary</MDTypography>
+    {baseline && <BaselinePainFigures baseline={baseline}/>}
     <Card sx={{p:{xs:2,md:3},minWidth:0}}><Stack spacing={2}>
-      <MDTypography variant="h4">Multimodal Summary</MDTypography>
       <Stack direction="row" flexWrap="wrap" gap={2} alignItems="center">
         <FormControlLabel control={<Switch checked={smooth} onChange={event=>setSmooth(event.target.checked)}/>} label="5-point rolling median"/>
         <FormControlLabel control={<Switch checked={recent} onChange={event=>{setRecent(event.target.checked);setCustom(range);setXRange(null);}}/>} label="Past 28 days"/>
@@ -95,7 +99,8 @@ export default function MultimodalSummary({participant,redcap,revision}) {
       <Card sx={{p:{xs:1,md:3},minWidth:0}}>
         <MDTypography variant="h5" px={1}>REDCap · pain outcomes</MDTypography>
         <Legend left={surveyLegend(0)} right={surveyLegend(1)}/>
-        <MultimodalChart {...chartProps} title="Multimodal Summary REDCap pain outcomes" traces={surveys} left={surveyLabel(0)} right={surveyLabel(1)} limits={surveyLimits}/>
+        <MultimodalChart {...chartProps} title="Multimodal Summary REDCap pain outcomes" traces={surveys} left={surveyLabel(0)} right={surveyLabel(1)} limits={surveyLimits} references={references}/>
+        {references.length > 0 && <MDTypography variant="body2" px={1}>Dashed and dotted lines mark scores 30% and 50% below the fixed pre-implant medians. The baseline VAS combined left-leg and low-back pain.</MDTypography>}
         {surveyMetrics[0] && surveyMetrics[0].key !== "left_leg_vas_intensity" && <MDTypography variant="body2">Left-leg VAS is unavailable; this summary shows {surveyMetrics[0].label} as labeled.</MDTypography>}
         {!surveys.some(trace=>trace.y.length) && <Alert severity="info">No recorded survey observations in this range.</Alert>}
       </Card>

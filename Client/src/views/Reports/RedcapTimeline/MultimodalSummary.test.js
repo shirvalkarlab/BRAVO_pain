@@ -5,6 +5,7 @@ import MultimodalSummary from './MultimodalSummary';
 let mockOura,mockNeural,mockRequests,mockCharts,mockContext;
 jest.mock('./useOuraTimeline',()=>({useOuraTimeline:()=>mockOura}));
 jest.mock('./useHomeNeuralTimeline',()=>({useHomeNeuralTimeline:(...args)=>{mockRequests.push(args);return mockNeural;}}));
+jest.mock('./ComparisonChart',()=>({__esModule:true,default:({label})=><div aria-label={label}/>}));
 jest.mock('./MultimodalChart',()=>({__esModule:true,default:props=>{mockCharts[props.title]=props;return <div data-summary-chart={props.title}/>;}}));
 jest.mock('./HomeNeuralChart',()=>({NeuralLegend:()=> <div>Configured threshold(s)</div>, NeuralSensingIntervals:({descriptions})=><div data-sensing>{JSON.stringify(descriptions)}</div>}));
 jest.mock('./StimulationContext',()=>({__esModule:true,default:props=>{mockContext=props;return <div data-context>Shared stimulation settings</div>;}}));
@@ -145,4 +146,18 @@ test('a sync revision replaces recent samples and can display current without hi
  mockNeural.data=response(2);await mount({revision:3});
  expect(mockRequests.at(-1)).toEqual(['SYNTHETIC_A1',3,'past28',true]);expect(charts()[2].traces[0].y).toEqual([2]);
  expect(element.textContent).toContain('1 amplitude averages');
+});
+
+
+test('historical figures precede date controls and fixed guides are scoped to the current pain chart',async()=>{
+ const baseline={series:Object.fromEntries(['pfs_vas','stage1_vas','pfs_mpq','stage1_mpq'].map(key=>[key,[['2025-01-06T12:00:00',12]]])),thresholds:{vas:[49,35],mpq:[14,10]},excluded_stage1:0};
+ await mount({redcap:{...redcap,historical_pain_baseline:baseline}});
+ const timeline=element.textContent.indexOf('Historical baseline · survey timelines');
+ const distribution=element.textContent.indexOf('Historical baseline · score distributions');
+ expect(timeline).toBeGreaterThanOrEqual(0);
+ expect(distribution).toBeGreaterThan(timeline);
+ expect(element.textContent.indexOf('5-point rolling median')).toBeGreaterThan(distribution);
+ const [pain,activity]=charts();
+ expect(pain.references.map(r=>r.score)).toEqual([49,35,14,10]);
+ expect(activity.references).toBeUndefined();
 });

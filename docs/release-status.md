@@ -1,3 +1,13 @@
+# Historical pain baselines in Multimodal Summary
+
+For participants with a reviewed historical baseline, **All Data Streams →
+Multimodal Summary** can show pre-implant and Stage 1 survey timelines and score
+distributions. The pre-implant VAS combines left-leg and low-back pain. The
+Stage 1 VAS measures overall pain during periods with DBS off or at 0 mA. Both
+periods show standard MPQ on its 0–45 scale. Fixed reference lines mark scores
+30% and 50% below the participant's pre-implant median on the pre-implant
+panels and the corresponding current pain chart axes.
+
 # Linked stimulation comparisons — accepted November 20, 2026 UTC
 
 The hosted **All Data Streams → Stim Program Boxplots** view now supports

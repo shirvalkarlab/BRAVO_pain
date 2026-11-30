@@ -30,6 +30,80 @@ def test_private_context_is_explicit_and_participant_scoped(monkeypatch, tmp_pat
     assert p.read_context("b") == p.read_context("c") == {}
 
 
+@pytest.fixture
+def baseline():
+    day1, day2 = "2099-01-01T08:00:00", "2099-01-02T18:30:00.125"
+    return {
+        "series": {
+            "pfs_vas": [[day1, 0], [day1, 100]],
+            "pfs_mpq": [[day2, 45]],
+            "stage1_vas": [[day2, 18.5]],
+            "stage1_mpq": [[day1, 0], [day2, 12]],
+        },
+        "thresholds": {"vas": [35, 25], "mpq": [31.5, 22.5]},
+        "excluded_stage1": 2,
+    }
+
+
+def test_historical_pain_uses_only_authorized_participant_context(baseline, monkeypatch, tmp_path):
+    field = "historical_pain_baseline"
+    entry = {"reviewed": True, "revision": "synthetic-1", field: baseline}
+    participants = {"a": entry, "b": {**entry, field: {**baseline, "excluded_stage1": 0}},
+                    "unreviewed": {**entry, "reviewed": False}, "ambiguous": {**entry, "reviewed": "false"},
+                    "unversioned": {**entry, "revision": ""}}
+    path = tmp_path / "synthetic-context.json"
+    path.write_text(json.dumps({"schema_version": 1, "participants": participants}))
+    monkeypatch.setenv("BRAVO_ADITYA_PRESENTATION_METADATA", str(path))
+    context = p.read_context("a")
+    payload = p.pain_timeline({}, context)[field]
+    assert payload == baseline
+    payload["series"]["pfs_vas"].clear()
+    assert context[field] == baseline
+    assert p.pain_timeline({}, p.read_context("b"))[field]["excluded_stage1"] == 0
+    for uid in ("unknown", "unreviewed", "ambiguous", "unversioned"):
+        assert field not in p.pain_timeline({field: baseline}, p.read_context(uid))
+
+
+@pytest.mark.parametrize("path,value", [
+    (("private_note",), "redacted"), (("thresholds", "name"), "redacted"),
+    (("series", "other"), []), (("series", "pfs_mpq"), []),
+    (("series", "pfs_vas", 0), ["2099-01-01T08:00:00", 1, "redacted"]),
+    (("series", "pfs_vas", 0, 0), "2099-01-01X08:00:00"),
+    (("series", "pfs_vas", 0, 0), "2099-02-30T08:00:00"),
+    (("series", "pfs_vas", 0, 0), "2099-01-01T08:00:00-08:00"),
+    (("series", "pfs_vas", 1, 0), "2098-12-31T08:00:00"),
+    (("series", "pfs_vas", 0, 1), float("nan")), (("series", "pfs_vas", 0, 1), float("inf")),
+    (("series", "pfs_vas", 0, 1), "99"), (("series", "pfs_vas", 0, 1), True),
+    (("series", "stage1_vas", 0, 1), -1), (("series", "stage1_mpq", 0, 1), 46),
+    (("series", "stage1_vas", 0, 1), 101), (("thresholds", "vas"), [20, 30]),
+    (("thresholds", "mpq"), [46, 10]), (("thresholds", "vas"), [1]),
+    (("excluded_stage1",), -1), (("excluded_stage1",), True), (("excluded_stage1",), 2**53),
+])
+def test_invalid_optional_historical_pain_leaves_existing_timeline_available(baseline, monkeypatch, tmp_path, path, value):
+    target = baseline
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    metadata = tmp_path / "synthetic-context.json"
+    metadata.write_text(json.dumps({"schema_version": 1, "participants": {
+        "a": {"reviewed": True, "revision": "v", "historical_pain_baseline": baseline}}}))
+    monkeypatch.setenv("BRAVO_ADITYA_PRESENTATION_METADATA", str(metadata))
+    result = p.pain_timeline({}, p.read_context("a"))
+    assert "historical_pain_baseline" not in result
+    assert "historical_pain_baseline" not in p.pain_timeline({}, {"historical_pain_baseline": baseline})
+    assert result["provenance"]["metadata_revision"] == "v"
+
+
+def test_historical_pain_requires_complete_bounded_series(baseline):
+    rows = baseline["series"]["pfs_mpq"]
+    rows *= p._HISTORICAL_ROW_LIMIT
+    assert p._valid_historical_pain(baseline)
+    rows.append(rows[0])
+    assert not p._valid_historical_pain(baseline)
+    del baseline["series"]["pfs_mpq"]
+    assert not p._valid_historical_pain(baseline)
+
+
 def test_pain_preserves_canonical_scale_and_separates_sheet():
     canonical = {"metrics":[{"key":"mpq_sum","label":"MPQ Sum","range":[0,72],"points":[
         {"t_epoch":100,"v":62},{"t_epoch":101,"v":63,"sheet":True},
