@@ -37,7 +37,7 @@ def file_identity(entry):
     return {key: entry[key] for key in ('provider_id', 'revision', 'provider_modified_at', 'sha256')}
 
 
-def validate_batch(directory, scope, verify_payloads=True):
+def validate_batch(directory, scope, verify_payloads=True, *, verified_reports=None):
     directory = state.safe_path(directory)
     payload = state.read_bounded(directory / 'upstream.manifest', 16 * 1024 * 1024)
     manifest = json.loads(payload)
@@ -66,7 +66,7 @@ def validate_batch(directory, scope, verify_payloads=True):
         if entry['path'] != 'sources/' + digest + '.json' or type(entry['bytes']) is not int or not 0 < entry['bytes'] <= state.MAX_FILE:
             raise ValueError('upstream payload bounds invalid')
         if verify_payloads:
-            state.verified_raw(state.read_bounded(directory / entry['path'], state.MAX_FILE), entry)
+            state.verified_raw(state.read_bounded(directory / entry['path'], state.MAX_FILE), entry, verified_reports=verified_reports)
         paths.add(entry['path'])
         total += entry['bytes']
     if type(manifest['count']) is not int or manifest['count'] != len(entries) or type(manifest['total_bytes']) is not int or manifest['total_bytes'] != total or total > state.MAX_TOTAL:
@@ -405,7 +405,7 @@ def validate_runtime(config, runtime, revision):
     return target, approved
 
 
-def apply(roots, config, runtime, key, revision):
+def apply(roots, config, runtime, key, revision, *, verified_reports=None):
     target, approved = validate_runtime(config, runtime, revision)
     upstream = config['upstream']
     index = runtime.source_index()
@@ -414,7 +414,7 @@ def apply(roots, config, runtime, key, revision):
         runtime.prepare_masked(masked_scope, index, key, approved)
     approvals = restoration_approvals(upstream)
     groups, batches, imported, duplicate = {}, [], 0, 0
-    validated = [(Path(root), validate_batch(root, upstream['scope'])) for root in roots]
+    validated = [(Path(root), validate_batch(root, upstream['scope'], verified_reports=verified_reports)) for root in roots]
     bindings = provider_bindings(index, upstream['scope'])
     for _, manifest in validated:
         for entry in manifest['files']:
@@ -517,10 +517,11 @@ def run(config, runtime, key, revision):
     upstream = config['upstream']
     target_adapter.verify_receipt_directory(upstream['receipts'])
     pending, skipped = [], 0
+    verified_reports = set()
     for path in sorted(state.safe_path(upstream['batches']).iterdir()):
         if path.name.startswith('.pending-'):
             continue
-        manifest = validate_batch(path, upstream['scope'])
+        manifest = validate_batch(path, upstream['scope'], verified_reports=verified_reports)
         destination = Path(upstream['receipts']) / (path.name + '.json')
         if destination.exists():
             saved = json.loads(state.read_bounded(destination, 16 * 1024 * 1024))
@@ -528,7 +529,7 @@ def run(config, runtime, key, revision):
                 skipped += 1
                 continue
         pending.append(path)
-    receipts, imported, duplicate = apply(pending, config, runtime, key, revision)
+    receipts, imported, duplicate = apply(pending, config, runtime, key, revision, verified_reports=verified_reports)
     for path, value in receipts:
         state.atomic_json(Path(upstream['receipts']) / (path.name + '.json'), value)
     accepted = sum(len(value['accepted']) for _, value in receipts)
