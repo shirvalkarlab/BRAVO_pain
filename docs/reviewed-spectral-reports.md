@@ -1,0 +1,7 @@
+# Reviewing a serial-masked export without chronic trend data
+
+The daily importer normally requires overlapping bilateral chronic measurements and spectral snapshots to establish continuity with a trusted implant report. Some exports omit the chronic trend log. A retained spectrum can establish that two exports contain the same historical measurement. Its presence alone does not establish a new measurement during the later session.
+
+An operator can configure a separately reviewed exception for an individual report in the target’s private `upstream.reviewed_spectral_reports` mapping. Its key is the SHA-256 of the exact raw export. The entry pins the latest trusted reference’s SHA-256, the digest of the reviewed spectral and event evidence, and the canonical clock agreement digest. Scope the review to the requested sources and verify the actual evidence, including distinct spectra, both hemispheres, native measurement keys and shared event history, before installing it.
+
+The importer authenticates the reference, requires the chronic log to be absent, compares the historical measurements and events, and checks the existing implant, leads, session ordering and canonical clocks. Amplitude may change between observations. Conflicting claims about the same historical measurement still prevent admission. A signed receipt records the evidence and explicitly marks the chronic log absent. These reviewed reports cannot serve as rolling identity references. Files outside the private mapping continue through the standard identity checks.

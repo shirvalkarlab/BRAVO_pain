@@ -404,3 +404,24 @@ def test_unpaired_nested_time_is_preserved_context_not_a_native_clock():
     candidate=deepcopy(reference)
     assert n.prove_continuity(candidate,reference)
     assert n.verify_clock_agreement(candidate,reference)['shared_clock_nodes']>=10
+
+
+def test_reviewed_spectra_retains_missing_trends_and_historical_event_evidence():
+    reference = log_report()
+    candidate = deepcopy(reference)
+    del candidate['DiagnosticData']['LFPTrendLogs']
+    evidence = n.reviewed_spectral_evidence(candidate, reference)
+    assert evidence['chronic_log'] == 'absent'
+    assert {k: v['distinct_spectra'] for k, v in evidence['psd'].items()} == {'left': 3, 'right': 3}
+    assert evidence['shared_events'] > 0
+    with pytest.raises(n.ContinuityError, match='insufficient_chronic'):
+        n.prove_continuity(candidate, reference)
+    with pytest.raises(n.ContinuityError, match='requires_absent_chronic'):
+        n.reviewed_spectral_evidence(reference, reference)
+    changed = deepcopy(candidate)
+    events(changed)[0]['LfpFrequencySnapshotEvents']['HemisphereLocationDef.Left']['FFTBinData'][0] += 1
+    with pytest.raises(n.ContinuityError, match='shared_psd_measurement_conflict'):
+        n.reviewed_spectral_evidence(changed, reference)
+    candidate['DiagnosticData']['EventLogs'] = []
+    with pytest.raises(n.ContinuityError, match='requires_shared_events'):
+        n.reviewed_spectral_evidence(candidate, reference)

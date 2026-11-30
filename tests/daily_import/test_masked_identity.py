@@ -271,3 +271,16 @@ def test_real_measurement_and_clock_proofs_form_repeated_signed_descendants():
     copied=deepcopy(records[-1]);copied['admission']['continuity']['candidate_intrinsic_sha256']='5'*64
     fixture.rehash(copied['admission']['continuity'])
     assert len(m.trusted_references(bind,records[:-1]+[copied],KEY))==2
+
+
+def test_spectra_only_admission_never_becomes_a_trusted_reference(validators):
+    uid, sha = '8' * 32, '9' * 64
+    evidence = {'policy_version': m.native_continuity.REVIEWED_SPECTRA_POLICY}
+    signed = m.record(scope(), uid, sha, S, H, evidence, clock(), KEY)
+    assert signed['policy'] == m.native_continuity.REVIEWED_SPECTRA_POLICY
+    assert trusted(scope(), [row(), row(uid, sha, signed)]) == [row()]
+    cfg = config()
+    assert m.spectral_reviews(cfg) == {}
+    cfg['upstream']['reviewed_spectral_reports'] = {sha: {'reference_sha256': H}}
+    with pytest.raises(ValueError, match='review fields'):
+        m.spectral_reviews(cfg)

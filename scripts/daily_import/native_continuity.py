@@ -11,6 +11,7 @@ import json
 import math
 
 POLICY_VERSION = 'bilateral-native-continuity-v1'
+REVIEWED_SPECTRA_POLICY = 'reviewed-bilateral-spectra-v1'
 SIDES = ('left', 'right')
 SIDE_KEYS = {'HemisphereLocationDef.Left':'left', 'HemisphereLocationDef.Right':'right'}
 KINDS = ('chronic', 'psd')
@@ -262,6 +263,29 @@ def prove_continuity(candidate_report, reference_report):
     proof['proof_sha256'] = _digest(proof)
     validate_receipt(proof)
     return proof
+
+
+def reviewed_spectral_evidence(candidate, reference):
+    """Describe exact retained spectra and shared events when chronic logs are absent."""
+    _, ap, am = _extract(candidate)
+    _, bp, bm = _extract(reference)
+    if 'LFPTrendLogs' in candidate['DiagnosticData']:
+        raise ContinuityError('reviewed_spectra_requires_absent_chronic_log')
+    events = _shared_event_logs(_event_logs(candidate), _event_logs(reference))
+    if not events:
+        raise ContinuityError('reviewed_spectra_requires_shared_events')
+    exact, differences = _shared_psd(ap, bp, am, bm)
+    witnesses = {}
+    for side in SIDES:
+        rows = exact[side]
+        witness = _witness(rows, 'psd')
+        distinct = {_digest(row['FFTBinData']) for key, row in rows if key[0] == witness['block']}
+        if len(distinct) < 2:
+            raise ContinuityError('insufficient_distinct_spectra')
+        witnesses[side] = {**witness, 'distinct_spectra': len(distinct)}
+    return {'policy_version': REVIEWED_SPECTRA_POLICY, 'chronic_log': 'absent',
+            'psd': witnesses, 'weakening': differences, 'shared_events': len(events),
+            'events_sha256': _digest([(key, _intrinsic(row)) for key, row, _ in events])}
 
 
 def _sha(value):
