@@ -1,5 +1,22 @@
-import {surveyGapTrace,summarySurveyTraces,summaryOuraTraces,summaryEvents,summaryLayout,relayoutRange,hoverTime} from './multimodalData';
+import {painReferences,surveyGapTrace,summarySurveyTraces,summaryOuraTraces,summaryEvents,summaryLayout,relayoutRange,hoverTime} from './multimodalData';
 const range={start:'2026-08-01',end:'2026-08-07'};
+
+test('fixed pain guides use their own score axis and all four labels stay outside the data rectangle', () => {
+ const baseline={thresholds:{vas:[56,40],mpq:[21,15]}};
+ const metrics=[{key:'left_leg_vas_intensity'},{key:'mpq_standard_0_45'}];
+ const references=painReferences(baseline,metrics);
+ for (const width of [330,960]) {
+  const layout=summaryLayout({range,width,events:[],references,xRange:['2026-08-03','2026-08-05']});
+  expect(layout.shapes.map(({yref,y0,y1,xref,x0,x1})=>[yref,y0,y1,xref,x0,x1])).toEqual([
+   ['y',56,56,'paper',0,1],['y',40,40,'paper',0,1],['y2',21,21,'paper',0,1],['y2',15,15,'paper',0,1]]);
+  expect(layout.annotations.map(a=>[a.text,a.xanchor,a.yanchor,Math.sign(a.yshift)])).toEqual([
+   ['VAS −30% · 56.0','left','bottom',1],['VAS −50% · 40.0','left','top',-1],
+   ['MPQ −30% · 21.0','right','bottom',1],['MPQ −50% · 15.0','right','top',-1]]);
+ }
+ expect(painReferences(null,metrics)).toEqual([]);
+ expect(painReferences(baseline,[{key:'vas_intensity'},null])).toEqual([]);
+ expect(painReferences(baseline,[null,metrics[1]])).toEqual(references.slice(2));
+});
 const point=(day,value)=>({time:Date.parse(`${day}T12:00:00-07:00`)/1000,day,value,source:'Reviewed first-party timeline'});
 const survey={key:'left_leg_vas_intensity',label:'Left-leg VAS',points:[point('2026-08-01',10),point('2026-08-02',90),point('2026-08-04',20),point('2026-08-05',80),point('2026-08-06',30)]};
 const sleep={key:'sleep_total',label:'Total sleep including naps',unit:'hours',points:[point('2026-08-01',8.5),point('2026-08-02',9),point('2026-08-04',7.5),point('2026-08-05',8),point('2026-08-06',9.5)]};

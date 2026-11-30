@@ -2,9 +2,9 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import Plotly from 'plotly.js-dist';
 import {hoverTime, relayoutRange, summaryLayout} from './multimodalData';
 
-export default function MultimodalChart({title, traces, range, xRange, onRange, events, onTransition, left, right, limits, cursor, onCursor, neuralPeriod, onPoint}) {
+export default function MultimodalChart({title, traces, range, xRange, onRange, events, onTransition, left, right, limits, cursor, onCursor, neuralPeriod, onPoint, references}) {
   const ref = useRef(null), [width, setWidth] = useState(0);
-  const layout = useMemo(() => summaryLayout({range, xRange, width, left, right, limits, events, neuralPeriod}), [range,xRange,width,left,right,limits,events,neuralPeriod]);
+  const layout = useMemo(() => summaryLayout({range, xRange, width, left, right, limits, events, neuralPeriod, references}), [range,xRange,width,left,right,limits,events,neuralPeriod,references]);
   useEffect(() => {const element = ref.current; return () => Plotly.purge(element);}, []);
   useEffect(() => {
     const element = ref.current;

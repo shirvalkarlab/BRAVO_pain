@@ -18,10 +18,13 @@ import os
 import re
 from zoneinfo import ZoneInfo
 
-VERSION = "prasad-presentation-v5-home-continuity"
+VERSION = "prasad-presentation-v6-historical-pain"
 PACIFIC = ZoneInfo("America/Los_Angeles")
 ALIASES = {"nrs": "nrs_intensity", "vas": "vas_intensity",
            "left_leg_vas": "left_leg_vas_intensity"}
+_HISTORICAL_SCALES = {"vas": 100, "mpq": 45}
+_HISTORICAL_ROW_LIMIT = 10_000  # per source and metric
+_LOCAL_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?")
 
 
 def finite(value):
@@ -32,6 +35,49 @@ def finite(value):
     except (TypeError, ValueError):
         return None
     return value if math.isfinite(value) else None
+
+
+def _historical_score(value, maximum):
+    return type(value) in (int, float) and 0 <= value <= maximum
+
+
+def _valid_historical_pain(baseline):
+    """Validate the entire optional display block before exposing any of its contents."""
+    if not isinstance(baseline, dict) or baseline.keys() != {"series", "thresholds", "excluded_stage1"}:
+        return False
+    excluded = baseline["excluded_stage1"]
+    if type(excluded) is not int or not 0 <= excluded <= 2**53 - 1:
+        return False
+    thresholds, series = baseline["thresholds"], baseline["series"]
+    if not isinstance(thresholds, dict) or thresholds.keys() != _HISTORICAL_SCALES.keys():
+        return False
+    if not isinstance(series, dict) or series.keys() != {"pfs_vas", "stage1_vas", "pfs_mpq", "stage1_mpq"}:
+        return False
+    for metric, maximum in _HISTORICAL_SCALES.items():
+        pair = thresholds[metric]
+        if not isinstance(pair, list) or len(pair) != 2 or not all(_historical_score(v, maximum) for v in pair):
+            return False
+        if pair[0] < pair[1]:
+            return False
+        for source in ("pfs", "stage1"):
+            rows = series[f"{source}_{metric}"]
+            if not isinstance(rows, list) or not 1 <= len(rows) <= _HISTORICAL_ROW_LIMIT:
+                return False
+            previous = None
+            for row in rows:
+                if not isinstance(row, list) or len(row) != 2:
+                    return False
+                stamp, score = row
+                if not isinstance(stamp, str) or not _LOCAL_TIMESTAMP.fullmatch(stamp) or not _historical_score(score, maximum):
+                    return False
+                try:
+                    current = datetime.fromisoformat(stamp)
+                except ValueError:
+                    return False
+                if previous is not None and current < previous:
+                    return False
+                previous = current
+    return True
 
 
 def read_context(participant_uid):
@@ -51,6 +97,9 @@ def read_context(participant_uid):
                "home_transitions", "home_unknown_intervals", "neural_scope", "neural_observation_scope", "home_continuity",
                "program_mode_evidence")
     context = {key: deepcopy(entry[key]) for key in allowed if key in entry}
+    historical = entry.get("historical_pain_baseline")
+    if entry["reviewed"] is True and _valid_historical_pain(historical):
+        context["historical_pain_baseline"] = historical
     neural_scope(context)
     neural_observation_scope(context)
     home_continuity_policy(context)
@@ -112,7 +161,7 @@ def pain_timeline(canonical, context=None, observations=()):
             clinic[key] = visits
     transitions = deepcopy(context.get("home_transitions", []))
     comparisons = context.get("comparisons", {})
-    return {"metrics": metrics, "phases": deepcopy(context.get("phases", [])),
+    result = {"metrics": metrics, "phases": deepcopy(context.get("phases", [])),
             "visits": {"available": bool(clinic), "metrics": clinic,
                        "message": "Canonical clinic-sheet ratings, kept separate." if clinic else "No clinic-sheet ratings in the canonical response."},
             "stimulation": {"available": bool(transitions or observations),
@@ -125,6 +174,10 @@ def pain_timeline(canonical, context=None, observations=()):
             "provenance": {"source": "Biomarkers.pain_scores_for_participant", "adapter_version": VERSION,
                            "metadata_revision": context.get("revision"), "record_identity_available": all(
                                p["record"] is not None for m in metrics for p in m["points"])}}
+    historical = context.get("historical_pain_baseline")
+    if _valid_historical_pain(historical):
+        result["historical_pain_baseline"] = deepcopy(historical)
+    return result
 
 
 _SENSIGHT_MODELS = {"SenSight B33015", "SenSight B33005"}

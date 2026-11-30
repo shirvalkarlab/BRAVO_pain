@@ -9,6 +9,7 @@ jest.mock('context',()=>({usePlatformContext:()=>[{}]}));
 jest.mock('./requestScope',()=>({cacheScope:()=> 'account-a'}));
 jest.mock('database/session-control',()=>({SessionController:{query:jest.fn()}}));
 jest.mock('components/MDTypography',()=>({__esModule:true,default:({children,role})=><div role={role}>{children}</div>}));
+jest.mock('./ComparisonChart',()=>({__esModule:true,default:({label})=><div aria-label={label}/>}));
 jest.mock('./MultimodalChart',()=>({__esModule:true,default:props=><pre data-chart={props.title}>{JSON.stringify(props.traces)}</pre>}));
 jest.mock('./HomeNeuralChart',()=>({NeuralLegend:()=>null,NeuralSensingIntervals:()=>null}));
 jest.mock('./StimulationContext',()=>({__esModule:true,default:()=>null}));
