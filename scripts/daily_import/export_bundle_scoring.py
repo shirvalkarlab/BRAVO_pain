@@ -4,6 +4,7 @@ The CSV export records the exact private rule-file hashes in its manifest.
 """
 from pathlib import Path
 import hashlib
+import io
 import re
 import pandas as pd
 
@@ -400,7 +401,8 @@ def _canonicalize_daily_surveys(
                 )
             _add_exclusion_reason(surveys, mask, str(exclusion.exclusion_reason))
 
-    testing_dates = _load_testing_dates(testing_dates_path)
+    calendar_bytes = testing_dates_path if isinstance(testing_dates_path, bytes) else Path(testing_dates_path).read_bytes()
+    testing_dates = _load_testing_dates(io.BytesIO(calendar_bytes))
     excluded_dates = set(testing_dates.loc[testing_dates["exclude"], "date"])
     surveys["stim_testing_date"] = survey_dates.isin(excluded_dates)
     _add_exclusion_reason(
@@ -415,7 +417,7 @@ def _canonicalize_daily_surveys(
         .reset_index(drop=True)
     )
     result.attrs["timeline_testing_days"] = sorted(day.date().isoformat() for day in excluded_dates)
-    result.attrs["timeline_testing_days_sha256"] = hashlib.sha256(Path(testing_dates_path).read_bytes()).hexdigest()
+    result.attrs["timeline_testing_days_sha256"] = hashlib.sha256(calendar_bytes).hexdigest()
     return result
 
 RULE_SUFFIXES = {
@@ -439,14 +441,14 @@ def rule_files(record_id):
     return {name: f"{prefix}_{suffix}" for name, suffix in RULE_SUFFIXES.items()}
 
 
-def canonicalize_rows(rows, rules_dir, record_id):
+def canonicalize_rows(rows, rules_dir, record_id, *, testing_calendar=None):
     rules = Path(rules_dir)
     paths = {name: rules / filename for name, filename in rule_files(record_id).items()}
     for path in paths.values():
         if not path.is_file():
             raise ValueError(f"Required reviewed survey rule table is missing: {path.name}")
     study_stages_path = paths["study_stages_path"]
-    testing_dates_path = paths["testing_dates_path"]
+    testing_dates_path = paths["testing_dates_path"] if testing_calendar is None else testing_calendar
     corrections_path = paths["corrections_path"]
     value_corrections_path = paths["value_corrections_path"]
     exclusions_path = paths["exclusions_path"]

@@ -160,7 +160,7 @@ def write_snapshot(output, reviewed, calendar, oura, provenance, record_id):
     return manifest
 
 
-def prepare_reviews(person, rules, project):
+def prepare_reviews(person, rules, project, supplement=None):
     # Request raw JSON to preserve original REDCap strings, incomplete surveys,
     # generated completion timestamps, and form/event/repeat metadata.
     rows = project.export_records(format_type="json", forms=[scoring.DAILY_INSTRUMENT],
@@ -168,9 +168,16 @@ def prepare_reviews(person, rules, project):
     if not isinstance(rows, list) or not rows or any(row.get("record_id") != person.name for row in rows):
         raise ValueError("The daily REDCap response did not match the bound participant")
     rules_before = {name: digest(rules / name) for name in scoring.rule_files(person.name).values()}
-    reviewed = scoring.canonicalize_rows(rows, rules, person.name)
-    calendar_file = rules / scoring.rule_files(person.name)["testing_dates_path"]
-    calendar = calendar_file.read_bytes()
+    names = scoring.rule_files(person.name)
+    if supplement is None:
+        reviewed = scoring.canonicalize_rows(rows, rules, person.name)
+        calendar = (rules / names["testing_dates_path"]).read_bytes()
+    else:
+        calendar, proof = supplement
+        if (proof["base_sha256"] != rules_before[names["testing_dates_path"]]
+                or proof["stages_sha256"] != rules_before[names["study_stages_path"]]):
+            raise ValueError("Calendar or stage source changed after building the supplement")
+        reviewed = scoring.canonicalize_rows(rows, rules, person.name, testing_calendar=calendar)
     if (hashlib.sha256(calendar).hexdigest() != reviewed.attrs["timeline_testing_days_sha256"]
             or rules_before != {name: digest(rules / name) for name in rules_before}):
         raise ValueError("Reviewed rule tables changed during export")
@@ -204,10 +211,21 @@ def export(config, rules, output):
             or source.metadata.get("ManagedOura", {}).get("counts") != {key: len(value) for key, value in oura.items()}):
         raise ValueError("Stored Oura snapshot did not match its managed provider receipt")
     project = redcap_client._project(*redcap_client.get_redcap_credentials())
-    reviewed, calendar, rule_digests = prepare_reviews(person, Path(rules), project)
+    calendar_update = None
+    if "testing_calendar" in config:
+        if __package__:
+            from . import export_bundle_calendar
+        else:
+            import export_bundle_calendar
+        calendar_update = export_bundle_calendar.supplement(person, config["testing_calendar"], Path(rules),
+                                                            scoring.rule_files(person.name), config["clinic"]["snapshots"],
+                                                            config["source_participant_uid"])
+    reviewed, calendar, rule_digests = prepare_reviews(person, Path(rules), project, calendar_update)
     source_info = {"oura_snapshot_sha256": oura_digest, "rule_files_sha256": rule_digests,
                    "reviewed_survey_sha256": hashlib.sha256(reviewed.to_csv(index=False).encode()).hexdigest(),
                    "runtime_revision": config["runtime_revision"]}
+    if calendar_update is not None:
+        source_info["testing_calendar"] = calendar_update[1]
     return write_snapshot(output, reviewed, calendar, oura, source_info, person.name)
 
 
