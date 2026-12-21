@@ -414,6 +414,24 @@ def validate_runtime(config, runtime, revision):
     return target, approved
 
 
+def eligible_report(raw, entry, hashed, runtime, index, approved, masked_scope, spectral_reviews):
+    """Authenticate one distinct report against this invocation's target inventory."""
+    digest = entry['sha256']
+    by_hash, by_sha = runtime.existing(hashed), index.get(digest)
+    if by_sha is not None and (by_hash is None or by_sha.uid != by_hash.uid):
+        raise ValueError('upstream digest/provenance mismatch')
+    if by_hash is not None:
+        runtime.verify(by_hash, entry)
+    serial = json.loads(raw).get('DeviceInformation', {}).get('Final', {}).get('NeurostimulatorSerialNumber')
+    # Already accepted, authenticated bytes need no new device assignment.
+    if by_sha is not None or (isinstance(serial, str) and serial in approved):
+        return True
+    try:
+        return masked_scope is not None and runtime.admit_masked(raw, entry, spectral_reviews.get(digest))
+    except (ValueError, KeyError, TypeError, IndexError):
+        return False
+
+
 def apply(roots, config, runtime, key, revision, *, verified_reports=None):
     target, approved = validate_runtime(config, runtime, revision)
     upstream = config['upstream']
@@ -424,6 +442,9 @@ def apply(roots, config, runtime, key, revision, *, verified_reports=None):
         runtime.prepare_masked(masked_scope, index, key, approved)
     approvals = restoration_approvals(upstream)
     groups, batches, imported, duplicate = {}, [], 0, 0
+    decisions = {}
+    if verified_reports is None:
+        verified_reports = set()
     validated = [(Path(root), validate_batch(root, upstream['scope'], verified_reports=verified_reports)) for root in roots]
     bindings = provider_bindings(index, upstream['scope'])
     for _, manifest in validated:
@@ -442,29 +463,21 @@ def apply(roots, config, runtime, key, revision, *, verified_reports=None):
                 withheld.append({'provider_id': entry['provider_id'], 'sha256': entry['sha256'], 'reason': 'changed_source'})
                 continue
             raw = state.read_bounded(root / entry['path'], state.MAX_FILE)
-            state.verified_raw(raw, entry)
-            digest = entry['sha256']
+            digest = state.verified_raw(raw, entry, verified_reports=verified_reports)
             hashed = hmac.new(key, raw, hashlib.sha256).hexdigest()
-            by_hash, by_sha = runtime.existing(hashed), index.get(digest)
-            if by_sha is not None and (by_hash is None or by_sha.uid != by_hash.uid):
-                raise ValueError('upstream digest/provenance mismatch')
-            if by_hash is not None:
-                runtime.verify(by_hash, entry)
-            parsed = json.loads(raw)
-            serial = parsed.get('DeviceInformation', {}).get('Final', {}).get('NeurostimulatorSerialNumber')
-            # Previously accepted, authenticated target bytes need no new device
-            # assignment. Unknown NEW bytes still require explicit device approval.
-            if (not isinstance(serial, str) or serial not in approved) and by_sha is None:
-                try:
-                    admitted = masked_scope is not None and runtime.admit_masked(raw, entry, spectral_reviews.get(digest))
-                except (ValueError, KeyError, TypeError, IndexError):
-                    admitted = False
-                if not admitted:
-                    withheld.append({'provider_id': entry['provider_id'], 'sha256': entry['sha256'], 'reason': 'unknown_device'})
-                    continue
-            group = groups.setdefault(digest, {'hashed': hashed, 'root': root, 'entries': []})
-            if group['hashed'] != hashed:
+            # Cumulative snapshots repeat both accepted and withheld reports.
+            # Only the byte-dependent decision is shared, after all per-file
+            # binding, restoration, length, digest and keyed identity checks.
+            if digest not in decisions:
+                decisions[digest] = (hashed, eligible_report(
+                    raw, entry, hashed, runtime, index, approved, masked_scope, spectral_reviews))
+            prior_hash, eligible = decisions[digest]
+            if prior_hash != hashed:
                 raise ValueError('upstream raw identity collision')
+            if not eligible:
+                withheld.append({'provider_id': entry['provider_id'], 'sha256': digest, 'reason': 'unknown_device'})
+                continue
+            group = groups.setdefault(digest, {'hashed': hashed, 'root': root, 'entries': []})
             group['entries'].append(entry)
             accepted.append(file_identity(entry))
         batches.append((root, manifest, accepted, withheld, restored))
@@ -531,13 +544,18 @@ def run(config, runtime, key, revision):
     for path in sorted(state.safe_path(upstream['batches']).iterdir()):
         if path.name.startswith('.pending-'):
             continue
-        manifest = validate_batch(path, upstream['scope'], verified_reports=verified_reports)
+        state.digest(path.name)
         destination = Path(upstream['receipts']) / (path.name + '.json')
         if destination.exists():
             saved = json.loads(state.read_bounded(destination, 16 * 1024 * 1024))
-            if saved_receipt_matches(saved, manifest, path, config, runtime, key, revision):
-                skipped += 1
-                continue
+            # A partial receipt always needs another attempt. apply() verifies
+            # every pending batch before ingest. Only possible skips need a
+            # complete validation here as well.
+            if not saved.get('withheld'):
+                manifest = validate_batch(path, upstream['scope'], verified_reports=verified_reports)
+                if saved_receipt_matches(saved, manifest, path, config, runtime, key, revision):
+                    skipped += 1
+                    continue
         pending.append(path)
     receipts, imported, duplicate = apply(pending, config, runtime, key, revision, verified_reports=verified_reports)
     for path, value in receipts:

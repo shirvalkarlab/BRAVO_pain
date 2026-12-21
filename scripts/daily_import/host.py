@@ -41,11 +41,11 @@ def private_config(path):
 
 
 @contextlib.contextmanager
-def exclusive_lock(path):
+def exclusive_lock(path, *, wait=False):
     path = state.safe_path(path)
     descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(descriptor, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     finally:
         os.close(descriptor)
@@ -59,7 +59,9 @@ def bootstrap(request, target=False, clinic_source=False, manual=False, provider
     if target and 'providers' in request:
         names.append('providers')
     if target and 'upstream' in request:
-        names.extend(['native_continuity', 'masked_identity', 'upstream_target', 'upstream_source'])
+        if source_streams is None or source_streams.get('neural'):
+            names.extend(['native_continuity', 'masked_identity', 'upstream_target'])
+        names.append('upstream_source')
     modules = {name: state.read_bounded(Path(__file__).resolve().parent / (name + '.py'), 256 * 1024).decode() for name in names}
     return ("import contextlib,os,resource,sys,types\n"
         "resource.setrlimit(resource.RLIMIT_AS,(24*1024**3,24*1024**3))\n"
@@ -307,12 +309,49 @@ def target_run(config, run=checked, manual=False, providers_only=False, source_s
     return result
 
 
-def run_host(config):
+def scheduled_target(config, stage):
+    """Run one fixed upstream service. Only publish allowlisted stage outcomes."""
+    request = config['target_config']
+    if 'upstream' not in request or stage not in ('timeline', 'neural'):
+        raise ValueError('Invalid scheduled upstream stage')
+    neural = stage == 'neural'
+    if neural:
+        # Providers run as a pair, exactly once in the timeline service.
+        request = {key: value for key, value in request.items() if key not in ('clinic', 'providers')}
+    result = target_run({**config, 'target_config': request}, manual=True,
+                        source_streams={'neural': neural, 'clinic': not neural})
+    names = ('neural',) if neural else ('clinic', 'redcap', 'oura')
+    outcomes = {}
+    for name in names:
+        detail = result['streams' if name in ('neural', 'clinic') else 'providers'][name]
+        status = detail['status']
+        if status not in ('success', 'blocked', 'disabled', 'failed'):
+            raise ValueError('Invalid scheduled stream result')
+        if status == 'failed' and detail.get('error_code') in ('unknown_device', 'changed_source'):
+            status = detail['error_code']
+        outcomes[name] = status
+    if any(value != 'success' for value in outcomes.values()) or (not neural and result['providers'].get('failed')):
+        print(json.dumps(outcomes, sort_keys=True), file=sys.stderr)
+        raise ValueError('Scheduled upstream stage incomplete')
+    return outcomes
+
+
+def run_host(config, *, stage=None, config_path=None):
     if os.geteuid() != 0 or socket.gethostname().split('.')[0] != config['hostname']:
         raise ValueError('host identity mismatch')
     if config['role'] not in ('source', 'target'):
         raise ValueError('invalid role')
-    with exclusive_lock(config['lock']):
+    if stage is not None and config['role'] != 'target':
+        raise ValueError('Scheduled stages require the target host')
+    # Scheduled stages can queue behind a backup or manual sync. Always
+    # recheck maintenance, container, image and source freshness after waiting.
+    with exclusive_lock(config['lock'], wait=stage is not None):
+        if stage is not None:
+            # The lock holder may have changed device approvals or even the
+            # configured lock path while this service was queued.
+            if state.encoded(private_config(config_path)) != state.encoded(config):
+                raise ValueError('Scheduled configuration changed while waiting')
+            return scheduled_target(config, stage)
         result = source_run(config) if config['role'] == 'source' else target_run(config)
         if config['role'] == 'source' and 'upstream' in config and any(
                 result.get(name, {}).get('status') != 'success' for name in ('neural', 'clinic')):
@@ -323,10 +362,11 @@ def run_host(config):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', required=True)
+    parser.add_argument('--stage', choices=('timeline', 'neural'))
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        result = run_host(private_config(args.config))
+        result = run_host(private_config(args.config), stage=args.stage, config_path=args.config)
         print(json.dumps(result, sort_keys=True))
     except Exception:
         print('Daily import failed or deferred; retained batches and receipts are unchanged unless fully verified.', file=sys.stderr)

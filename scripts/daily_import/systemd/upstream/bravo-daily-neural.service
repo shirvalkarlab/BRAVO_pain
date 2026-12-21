@@ -1,0 +1,18 @@
+[Unit]
+Description=Verify and import BRAVO upstream neural reports
+After=bravo-daily-target.service docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+RequiresMountsFor=/media/bravo-aditya
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/bravo-aditya/daily-import/host.py --config /etc/bravo-aditya/daily-target.json --stage neural
+# Keep the lock until the import container finishes, just like the target unit.
+TimeoutStartSec=0
+TimeoutStopSec=180
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
