@@ -51,6 +51,11 @@ Timers are persistent: a missed run is attempted when the timer next starts.
 A source export finishing after the target run is safely imported the following
 run; the wall-clock gap is not a guarantee of same-day completion.
 
+Direct-source installations with an `upstream` block use the
+[separate daily target services](MANUAL_SYNC.md#separate-daily-target-services)
+to refresh clinic and providers before the independent neural import. The
+combined execution order below applies to retained-source installations.
+
 Status and retry use `systemctl status bravo-daily-source.service` (or target),
 `systemctl list-timers`, and `journalctl -u bravo-daily-source.service` (or target).
 After resolving the recorded failure, manually start the corresponding service.

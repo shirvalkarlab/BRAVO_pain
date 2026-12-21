@@ -132,6 +132,40 @@ tree. Existing target identity, database, runtime revision, provider settings,
 data lock, and maintenance marker remain authoritative. Provision the dedicated
 upstream receipts under the existing writable data mount as UID10001/mode0700.
 
+## Separate daily target services
+
+For a direct-source target with clinic, REDCap and Oura configured, install
+both files under `systemd/upstream/` relative to `/etc/systemd/system/`.
+Keep the base target service and its persistent daily timer. Install the
+reviewed helpers and both unit files together under the data lock while the
+services are idle. Run `systemd-analyze verify bravo-daily-target.service
+bravo-daily-neural.service`, reload systemd and inspect the effective commands
+and dependencies. The neural unit is static and needs no timer of its own.
+For rollback restore the previous helpers and remove only the two new files
+under the same lock, then reload and verify the original service.
+
+The daily timer starts `bravo-daily-target.service` with `--stage timeline`.
+It imports clinic ratings and runs the REDCap and Oura pair once. Its
+`Wants` dependency queues `bravo-daily-neural.service` with `--stage neural`.
+The neural service runs after the timeline service exits, even if the
+timeline service failed. Each has its own container and CPU limit. Both
+acquire the same data lock, recheck configuration and verify maintenance,
+application identity and source freshness independently. A surviving
+import container still blocks the next job pending reconciliation.
+
+Inspect both service results and timestamps, the per-stream journal entries
+and the private receipts. A successful timeline refresh can coexist with a
+failed neural service. Retry only the neural service for a neural failure.
+Starting the target also queues neural work. Running the host script directly
+without a stage still invokes the combined path, as does the manual mailbox.
+The mailbox never selects a scheduled stage.
+
+During a neural attempt, each physical copy is checked against its manifest.
+Provider conflicts and approved serial restorations are evaluated per file.
+Only byte-identical reports with matching keyed identities share device
+verification within that attempt. All aliases keep their own receipt entries.
+Partial receipts are retried with fresh evidence on the next run.
+
 ## Success, failure, and freshness
 
 Source neural and clinic fetches run independently. Both are attempted before a
@@ -145,7 +179,7 @@ success. Existing Prasad source identities remain preserved provenance.
 
 Manual target availability requires the matching request's source stream to
 have exported successfully **and** a valid completed source receipt no older
-than24 hours. The UI's per-stream success time records completed target work;
+than 24 hours. The UI's per-stream success time records completed target work;
 the overall success time changes only when all four stages succeed. Exported
 source data alone is not imported success. The UI labels this *manual* sync
 history; daily jobs do not rewrite that mailbox history.

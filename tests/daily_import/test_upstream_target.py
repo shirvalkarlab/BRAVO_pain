@@ -553,3 +553,78 @@ def test_review_pins_are_passed_only_for_the_exact_raw_digest(tmp_path):
     assert imported == 1
     assert [e['sha256'] for e in receipts[0][1]['withheld']] == [state.sha(different)]
     assert [call.args[2] for call in runtime.admit_masked.call_args_list] == [review, None]
+
+
+def test_cumulative_snapshots_reuse_only_verified_report_decisions(tmp_path):
+    cfg = config(tmp_path)
+    cfg['target_institute_uid'] = I
+    cfg['upstream']['masked_device_binding'] = dict(policy=u.masked_identity.POLICY_VERSION,
+        scope=SCOPE, participant_uid=P, institute_uid=I, device_uid='d'*32,
+        seed_source_uid='e'*32, seed_raw_sha256='f'*64)
+    masked = RAW.replace(SERIAL.encode(), '███'.encode())
+    batches = Path(cfg['upstream']['batches'])
+    receipts = Path(cfg['upstream']['receipts'])
+    roots = [publish(batches, [('id:accepted', RAW), (f'id:alias-{i}', RAW),
+                               (f'id:masked-{i}', masked)])[0] for i in range(12)]
+    runtime = Runtime()
+    row = NS(uid='1'*32, metadata={}, bad=False)
+    runtime.rows[hmac.new(KEY, RAW, hashlib.sha256).hexdigest()] = row
+    runtime.index[state.sha(RAW)] = row
+    runtime.prepare_masked = Mock()
+    runtime.verify_masked_admission = Mock()
+    runtime.verify = Mock(wraps=runtime.verify)
+    runtime.admit_masked = Mock(side_effect=[False, True])
+    first = u.run(cfg, runtime, KEY, REV)
+    assert first['applied_batches'] == len(roots)
+    assert first['accepted_files'] == 24 and first['withheld_files'] == 12
+    assert first['error_code'] == 'unknown_device' and not runtime.calls
+    assert runtime.admit_masked.call_count == 1
+    # Initial authentication, duplicate preflight and post-ingest readback.
+    assert runtime.verify.call_count == 3
+    assert len(row.metadata['UpstreamSource']['files']) == 13
+    for i, root in enumerate(roots):
+        saved = json.loads((receipts / (root.name + '.json')).read_bytes())
+        assert [f['provider_id'] for f in saved['accepted']] == ['id:accepted', f'id:alias-{i}']
+        assert saved['withheld'] == [{'provider_id': f'id:masked-{i}', 'sha256': state.sha(masked),
+                                      'reason': 'unknown_device'}]
+    # A later run must acquire fresh evidence, even for previously withheld bytes.
+    second = u.run(cfg, runtime, KEY, REV)
+    assert second['accepted_files'] == 36 and not second['withheld_files']
+    assert runtime.admit_masked.call_count == 2 and runtime.calls == 1
+    assert u.run(cfg, runtime, KEY, REV)['already_applied_batches'] == len(roots)
+
+
+@pytest.mark.parametrize('partial', [True, False])
+def test_corrupt_copy_cannot_hide_behind_previous_decision_or_receipt(tmp_path, partial):
+    cfg, runtime = config(tmp_path), Runtime()
+    batches = Path(cfg['upstream']['batches'])
+    receipts = Path(cfg['upstream']['receipts'])
+    extra = [('id:withheld', RAW.replace(SERIAL.encode(), b'UNKNOWN'))] if partial else []
+    roots = [publish(batches, [(name, RAW)] + extra)[0] for name in ('id:a', 'id:b')]
+    u.run(cfg, runtime, KEY, REV)
+    before = {p: p.read_bytes() for p in receipts.iterdir()}
+    (max(roots) / 'sources' / (state.sha(RAW) + '.json')).write_bytes(RAW.replace(b'01T', b'02T'))
+    with pytest.raises(ValueError, match='raw baseline changed'):
+        u.run(cfg, runtime, KEY, REV)
+    assert runtime.calls == 1 and {p: p.read_bytes() for p in receipts.iterdir()} == before
+
+
+def test_same_bytes_do_not_override_per_provider_conflicts(tmp_path):
+    cfg, runtime = config(tmp_path), Runtime()
+    batches = Path(cfg['upstream']['batches'])
+    first, _ = publish(batches, [('id:good', RAW), ('id:changed', RAW)])
+    second, _ = publish(batches, [('id:changed', RAW.replace(b'01T', b'02T'))])
+    results, imported, _ = u.apply([first, second], cfg, runtime, KEY, REV)
+    assert imported == 1 and [r['provider_id'] for r in results[0][1]['accepted']] == ['id:good']
+    assert not results[1][1]['accepted']
+    assert [r['withheld'][0]['reason'] for _, r in results] == ['changed_source'] * 2
+
+
+def test_same_digest_still_requires_matching_keyed_identity(tmp_path, monkeypatch):
+    cfg, runtime = config(tmp_path), Runtime()
+    root, _ = publish(Path(cfg['upstream']['batches']), [('id:a', RAW), ('id:b', RAW)])
+    monkeypatch.setattr(u.hmac, 'new', Mock(side_effect=[
+        NS(hexdigest=lambda: '1'*64), NS(hexdigest=lambda: '2'*64)]))
+    with pytest.raises(ValueError, match='identity collision'):
+        u.apply([root], cfg, runtime, KEY, REV)
+    assert not runtime.calls

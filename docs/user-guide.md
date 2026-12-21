@@ -94,8 +94,13 @@ clinic workbooks, REDCap surveys and Oura observations and shows each stream's
 status. A duplicate click while a job is active returns that job. Closing the
 status panel does not cancel the work. Files copied with import pending is not
 completion. A partial failure can leave some streams updated and others older.
-Daily jobs also refresh data; use the saved job status and observation dates as
-evidence of freshness, rather than the application's deployment date.
+
+The daily schedule fetches source files at **23:15 UTC**. Clinic, REDCap and
+Oura refresh at **23:45 UTC** (3:45 p.m. Pacific standard time or 4:45 p.m.
+Pacific daylight time). Neural reports are checked separately afterward.
+Surveys submitted after the REDCap fetch normally appear on the next daily
+run. Check the observation dates for each stream. Unverified neural reports
+remain withheld even when the other streams are current.
 
 ## Prasad's modules and standard reports
 

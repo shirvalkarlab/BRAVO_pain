@@ -1,3 +1,11 @@
+# Independent daily timeline refresh
+
+The [direct-source target services](../scripts/daily_import/MANUAL_SYNC.md#separate-daily-target-services)
+use the existing daily timer. Clinic ratings, REDCap surveys and Oura
+observations refresh before the separate neural import. Each service has
+its own completion status and CPU limit. The change preserves the existing
+device admission rules, provider receipts and manual sync history.
+
 # Historical pain baselines in Multimodal Summary
 
 For participants with a reviewed historical baseline, **All Data Streams →

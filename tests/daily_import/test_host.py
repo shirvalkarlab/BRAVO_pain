@@ -384,7 +384,7 @@ def test_main_success_and_sanitized_failure(monkeypatch, capsys):
     monkeypatch.setattr(sys, 'argv', ['host.py', '--config', '/private/test'])
     monkeypatch.setattr(host, 'private_config', lambda path: {})
     monkeypatch.setattr(host.os, 'umask', Mock())
-    monkeypatch.setattr(host, 'run_host', lambda config: {'exported': 3})
+    monkeypatch.setattr(host, 'run_host', lambda config, **kwargs: {'exported': 3})
     assert host.main() == 0
     assert json.loads(capsys.readouterr().out) == {'exported': 3}
     monkeypatch.setattr(host, 'run_host', Mock(side_effect=ValueError('SECRET')))
@@ -546,3 +546,136 @@ def test_daily_upstream_target_status(tmp_path,monkeypatch,stream_status,provide
     if stream_status==provider_status=='success': assert host.target_run(config,run)==result
     else:
         with pytest.raises(ValueError,match='Upstream stream'): host.target_run(config,run)
+
+
+def test_daily_units_order_independent_oneshots_on_existing_timer():
+    root = Path(host.__file__).parent / 'systemd'
+    timer = (root / 'bravo-daily-target.timer').read_text()
+    base = (root / 'bravo-daily-target.service').read_text()
+    drop = (root / 'upstream/bravo-daily-target.service.d/10-split.conf').read_text()
+    neural = (root / 'upstream/bravo-daily-neural.service').read_text()
+    assert 'Unit=bravo-daily-target.service' in timer and '23:45:00 UTC' in timer
+    assert 'Wants=bravo-daily-neural.service' in drop and 'ExecStart=\nExecStart=' in drop
+    assert 'After=bravo-daily-target.service ' in neural
+    assert 'Requires=bravo-daily-target.service' not in neural
+    for unit in (base, neural):
+        assert 'Type=oneshot' in unit and 'TimeoutStartSec=0' in unit
+    start = next(line for line in base.splitlines() if line.startswith('ExecStart='))
+    assert start + ' --stage timeline' in drop.splitlines()
+    assert start + ' --stage neural' in neural.splitlines()
+
+
+@pytest.mark.parametrize('stage,exit_code', [('timeline', 0), ('neural', 137), ('neural', 0)])
+def test_scheduled_process_isolation(tmp_path, monkeypatch, capsys, stage, exit_code):
+    config = target_config(tmp_path, monkeypatch)
+    config.update(hostname='test', role='target', lock=str(tmp_path / 'lock'))
+    config['target_config'].update(upstream={}, upstream_source_status='synthetic', clinic={}, providers={})
+    original = copy.deepcopy(config)
+    monkeypatch.setattr(host.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(host.socket, 'gethostname', lambda: 'test')
+    monkeypatch.setattr(host.os, 'umask', Mock())
+    monkeypatch.setattr(host, 'private_config', lambda path: config)
+    monkeypatch.setattr(sys, 'argv', ['host.py', '--config', '/synthetic', '--stage', stage])
+    docker, calls = docker_fake()
+    read = state.read_bounded
+
+    def code(path, limit):
+        if path.name == 'upstream_source.py':
+            return b'def availability(path): return {"neural": True, "clinic": True}\n'
+        if path.name == 'upstream_target.py':
+            assert stage == 'neural'
+            return (b'def execute(request):\n'
+                    b' assert "providers" not in request and "clinic" not in request\n'
+                    + (b' import os; os._exit(137)\n' if exit_code else b' return {"withheld_files":0}\n'))
+        if path.name == 'clinic.py':
+            assert stage == 'timeline'
+            return b'def refresh_target(request):return {}\n'
+        if path.name == 'providers.py':
+            assert stage == 'timeline'
+            return b'def refresh_target(request):return {n:{"status":"success","private":1} for n in ("redcap","oura")}\n'
+        return read(path, limit)
+
+    def run(command, **kwargs):
+        response = docker(command, **kwargs)
+        if 'run' not in command:
+            return response
+        with pytest.raises(BlockingIOError):
+            with host.exclusive_lock(config['lock']):
+                pytest.fail('scheduled container must hold the data lock')
+        # Substitute a local child for Docker and stub only the platform caps.
+        payload = kwargs['payload']
+        assert b'RLIMIT_CPU,(7200,7200)' in payload
+        env = {k: v for k, v in os.environ.items() if not k.startswith('COV_CORE')}
+        return subprocess.check_output([sys.executable, '-'], env=env,
+            input=b'import resource\nresource.setrlimit=lambda *args:None\n' + payload)
+
+    monkeypatch.setattr(state, 'read_bounded', code)
+    target = host.target_run
+    monkeypatch.setattr(host, 'target_run', lambda config, **kwargs: target(config, run, **kwargs))
+    assert host.main() == int(bool(exit_code))
+    out, err = capsys.readouterr()
+    assert config == original and sum('run' in cmd for cmd, _ in calls) == 1
+    if exit_code:
+        assert 'failed' in err and not out
+    else:
+        expected = ('neural',) if stage == 'neural' else ('clinic', 'redcap', 'oura')
+        assert json.loads(out) == dict.fromkeys(expected, 'success')
+        assert not err
+
+
+@pytest.mark.parametrize('stage,stream,status,reason', [
+    ('neural', 'neural', 'failed', 'unknown_device'), ('neural', 'neural', 'failed', 'changed_source'),
+    ('timeline', 'clinic', 'blocked', None), ('timeline', 'redcap', 'failed', 'secret'),
+    ('timeline', 'oura', 'disabled', None), ('neural', 'neural', 'secret', None),
+])
+def test_staged_failure_is_explicit_and_sanitized(monkeypatch, capsys, stage, stream, status, reason):
+    result = {'streams': {n: {'status': 'success'} for n in ('neural', 'clinic')},
+              'providers': {n: {'status': 'success'} for n in ('redcap', 'oura')}}
+    result['streams' if stream in ('neural', 'clinic') else 'providers'][stream].update(
+        status=status, error_code=reason, raw='secret')
+    monkeypatch.setattr(host, 'target_run', Mock(return_value=result))
+    with pytest.raises(ValueError):
+        host.scheduled_target({'target_config': {'upstream': {}}}, stage)
+    err = capsys.readouterr().err
+    assert 'secret' not in err
+    if status != 'secret':
+        assert json.loads(err)[stream] == (reason if stream == 'neural' else status)
+
+
+def test_scheduled_scope_and_preconditions(tmp_path, monkeypatch):
+    monkeypatch.setattr(host.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(host.socket, 'gethostname', lambda: 'test')
+    with pytest.raises(ValueError, match='target host'):
+        host.run_host({'hostname': 'test', 'role': 'source'}, stage='timeline')
+    config = target_config(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match='upstream stage'):
+        host.scheduled_target(config, 'timeline')
+    config['target_config']['upstream'] = {}
+    with pytest.raises(ValueError, match='upstream stage'):
+        host.scheduled_target(config, 'untrusted')
+    Path(config['maintenance_marker']).touch()
+    for stage in ('timeline', 'neural'):
+        with pytest.raises(ValueError, match='maintenance'):
+            host.scheduled_target(config, stage)
+
+
+def test_scheduled_approval_changes_while_queued_stop_before_docker(tmp_path, monkeypatch):
+    config = {'hostname': 'test', 'role': 'target', 'lock': str(tmp_path / 'lock'),
+              'target_config': {'upstream': {'approved_device_serials': ['synthetic']}}}
+    changed = copy.deepcopy(config)
+    changed['target_config']['upstream']['approved_device_serials'].clear()
+    monkeypatch.setattr(host.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(host.socket, 'gethostname', lambda: 'test')
+    monkeypatch.setattr(host, 'target_run', Mock())
+
+    def reread(path):
+        assert path == '/synthetic'
+        with pytest.raises(BlockingIOError):
+            with host.exclusive_lock(config['lock']):
+                pytest.fail('approvals must be checked under the lock')
+        return changed
+
+    monkeypatch.setattr(host, 'private_config', reread)
+    with pytest.raises(ValueError, match='configuration changed'):
+        host.run_host(config, stage='neural', config_path='/synthetic')
+    host.target_run.assert_not_called()
